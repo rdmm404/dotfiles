@@ -15,3 +15,7 @@ export PATH="$PATH:$GOPATH/bin"
 
 export BUN_INSTALL="$HOME/.bun"
 export PATH="$BUN_INSTALL/bin:$PATH"
+
+# Android SDK: the same path on every machine, which projects' mise.toml files also expect.
+export ANDROID_HOME="$HOME/Android/Sdk"
+export PATH="$PATH:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator"
