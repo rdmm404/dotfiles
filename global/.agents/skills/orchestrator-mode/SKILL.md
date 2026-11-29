@@ -1,12 +1,12 @@
 ---
 name: orchestrator-mode
-description: Manage visible child OpenCode agents across Herdr tabs and worktrees via hc.
+description: Manage visible child coding agents (OpenCode or Claude Code) across Herdr tabs and worktrees via hc.
 disable-model-invocation: true
 ---
 
 # Orchestrator mode
 
-Coordinate work through visible child OpenCode agents in Herdr tabs using `scripts/herdr-agent` (relative to this skill's directory) and `herdr-worktree`. Keep code edits in child agents rather than editing repos directly from the orchestrator.
+Coordinate work through visible child coding agents (OpenCode or Claude Code) in Herdr tabs using `scripts/herdr-agent` (relative to this skill's directory) and `herdr-worktree`. Keep code edits in child agents rather than editing repos directly from the orchestrator.
 
 > **Experimental.** This skill and its scripts are new. If `herdr-agent`, `herdr-worktree` or these instructions misbehave, fix them directly in `~/.dotfiles` (the skill lives in `global/.agents/skills/orchestrator-mode/`) rather than working around the problem, then tell the user what you changed.
 
@@ -26,17 +26,20 @@ Returns JSON `{"path": "...", "space": "<id|null>"}`. Clean up merged worktrees 
 scripts/herdr-agent spawn \
   --dir <dir> \
   --name <name> \
+  [--harness opencode|claude] \
   [--space <space_id>] \
-  [--model <provider/id#variant>] \
+  [--model <model>] \
+  [--permission-mode <mode>] \
   [--agent <opencode_agent>] \
   --prompt-file <file>
 ```
 
+- `--harness` picks the child: `opencode` (default; `--model` is `provider/id#variant`, default Vertex Sonnet) or `claude` (Claude Code; `--model` is a Claude Code alias or ID, default `sonnet`; `--permission-mode` defaults to `auto`, so the child doesn't stall on permission prompts; `--agent` maps to `claude --agent`).
 - Omit `--space` to open a new tab in your current space; pass `space` from `herdr-worktree create` to open in the worktree's space.
 - Pass the first task in `--prompt` or `--prompt-file` (sending to a booting agent can drop input). `spawn` appends the `hc send $HC_TERMINAL_ID` report-back instruction automatically.
 - Children inherit your `$HC_TERMINAL_ID` as parent and exit when the orchestrator exits.
 - Returns JSON `{"terminal", "name", "session", "space"}`. Use `terminal` (e.g. `t7`) or `name` as `<t>` in subsequent calls.
-- To reopen a killed child, pass `--session <ses_id>` (from the original `spawn` output) to resume that session in a new terminal; `--prompt` is optional then.
+- To reopen a killed child, pass `--session <id>` (from the original `spawn` output, with the same `--harness`) to resume that session in a new terminal; `--prompt` is optional then. Claude Code sessions are UUIDs; OpenCode sessions start with `ses`.
 
 ## Wait and monitor
 

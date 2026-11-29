@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Manage visible OpenCode child agents in Herdr via hc + herdr-app + opencode api.
+# Manage visible child coding agents (OpenCode or Claude Code) in Herdr via hc + herdr-app.
 #
 # Subcommands:
-#   spawn      --dir <dir> --name <name> [--space <id>] [--tab <id>] [--model <p/id#var>] [--agent <name>] [--prompt <text> | --prompt-file <file>]
+#   spawn      --dir <dir> --name <name> [--harness opencode|claude] [--space <id>] [--tab <id>] [--model <m>] [--agent <name>]
+#              [--permission-mode <mode>] [--session <id>] [--prompt <text> | --prompt-file <file>]
 #   send       <target> [--wait] [--if idle|working] [--force] [--timeout S] [--prompt-file <file> | <text>]
 #   wait       [target | --children any|all] [--timeout S]
 #   status     [target]
@@ -33,12 +34,14 @@ current_space() {
 }
 
 cmd_spawn() {
-  local model="google-vertex/claude-sonnet-5-5@default#medium"
+  local harness="opencode" model="" permission_mode="auto"
   local dir="" name="" space="" tab="" agent="" prompt="" prompt_file="" session="" report_hint=1
 
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --dir) dir="$2"; shift 2 ;;
+      --harness) harness="$2"; shift 2 ;;
+      --permission-mode) permission_mode="$2"; shift 2 ;;
       --name) name="$2"; shift 2 ;;
       --space) space="$2"; shift 2 ;;
       --tab) tab="$2"; shift 2 ;;
@@ -58,14 +61,28 @@ cmd_spawn() {
     prompt=$(cat "$prompt_file")
   fi
 
-  local provider="${model%%/*}"
-  local rest="${model#*/}"
-  local id="${rest%%#*}"
-  local variant=""
-  [[ "$rest" == *"#"* ]] && variant="${rest#*#}"
+  local resume=0
+  case "$harness" in
+    opencode) model="${model:-google-vertex/claude-sonnet-5-5@default#medium}" ;;
+    claude) model="${model:-sonnet}" ;;
+    *) die "unknown harness: $harness (expected opencode or claude)" ;;
+  esac
+
+  if [[ "$harness" == claude ]]; then
+    # Claude Code takes a caller-chosen session UUID, so no API round trip is needed.
+    if [[ -n "$session" ]]; then resume=1; else session=$(uuidgen | tr '[:upper:]' '[:lower:]'); fi
+  else
+    local provider="${model%%/*}"
+    local rest="${model#*/}"
+    local id="${rest%%#*}"
+    local variant=""
+    [[ "$rest" == *"#"* ]] && variant="${rest#*#}"
+  fi
 
   local body
-  if [[ -z "$session" ]]; then
+  if [[ "$harness" == claude ]]; then
+    [[ "$session" =~ ^[0-9a-f-]{36}$ ]] || die "claude session must be a UUID: $session"
+  elif [[ -z "$session" ]]; then
     body=$(jq -n \
       --arg t "$name" \
       --arg p "$provider" \
@@ -77,7 +94,7 @@ cmd_spawn() {
 
     session=$(opencode api post /api/session --data "$body" | jq -r '.data.id')
   fi
-  [[ "$session" == ses* ]] || die "session create failed"
+  [[ "$harness" == claude || "$session" == ses* ]] || die "session create failed"
 
   if [[ -z "$space" && -z "$tab" ]]; then
     space=$(current_space)
@@ -99,8 +116,16 @@ Report back with \`hc send $HC_TERMINAL_ID \"<summary or blocker>\"\` when done 
   [[ -n "$tab" ]] && hc_args+=(--label "herdr.tab=$tab")
 
   # hc starts programs with the holder's bare launchd env; an interactive shell loads the zshrc exports (GITHUB_TOKEN etc.)
-  local cmd_args=("${SHELL:-/bin/zsh}" -ic 'exec "$@"' herdr-agent opencode -s "$session")
-  [[ -n "$prompt" ]] && cmd_args+=(--prompt "$prompt")
+  local cmd_args=("${SHELL:-/bin/zsh}" -ic 'exec "$@"' herdr-agent)
+  if [[ "$harness" == claude ]]; then
+    cmd_args+=(claude --model "$model" --permission-mode "$permission_mode" -n "$name")
+    [[ -n "$agent" ]] && cmd_args+=(--agent "$agent")
+    if [[ "$resume" == 1 ]]; then cmd_args+=(--resume "$session"); else cmd_args+=(--session-id "$session"); fi
+    [[ -n "$prompt" ]] && cmd_args+=("$prompt")
+  else
+    cmd_args+=(opencode -s "$session")
+    [[ -n "$prompt" ]] && cmd_args+=(--prompt "$prompt")
+  fi
 
   local run_out addr
   run_out=$(hc run "${hc_args[@]}" "${cmd_args[@]}")
@@ -110,9 +135,10 @@ Report back with \`hc send $HC_TERMINAL_ID \"<summary or blocker>\"\` when done 
     --arg terminal "$addr" \
     --arg name "$slug" \
     --arg session "$session" \
+    --arg harness "$harness" \
     --arg space "$space" \
     --arg tab "$tab" \
-    '{terminal: $terminal, name: $name, session: $session}
+    '{terminal: $terminal, name: $name, harness: $harness, session: $session}
      + (if $space == "" then {} else {space: $space} end)
      + (if $tab == "" then {} else {tab: $tab} end)'
 }
@@ -201,7 +227,7 @@ cmd_kill() {
 }
 
 sub="${1:-}"
-[[ -n "$sub" ]] || { sed -n '2,12p' "$0" >&2; exit 2; }
+[[ -n "$sub" ]] || { sed -n '2,13p' "$0" >&2; exit 2; }
 shift
 
 case "$sub" in
@@ -213,6 +239,6 @@ case "$sub" in
   keys) cmd_keys "$@" ;;
   interrupt) cmd_interrupt "$@" ;;
   kill) cmd_kill "$@" ;;
-  -h|--help|help) sed -n '2,12p' "$0" ;;
+  -h|--help|help) sed -n '2,13p' "$0" ;;
   *) die "unknown subcommand: $sub" ;;
 esac
