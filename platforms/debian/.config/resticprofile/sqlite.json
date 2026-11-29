@@ -13,6 +13,7 @@
   "discover": [
     ".codex/*.sqlite",
     ".nanobot/profiles/voltio/**/*.db",
+    ".voltio/state/*.sqlite",
     ".cloudcli/*.db",
     ".hapi/*.db",
     ".gemini/antigravity-cli/conversations/*.db"

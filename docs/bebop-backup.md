@@ -39,9 +39,11 @@ process/backup staging. It does not exclude `.local`, `.git` or ignored files
 wholesale. Restic archives symlinks without following them; the home source
 also contains their retained dotfiles/generated-configuration targets.
 
-`sqlite.json` requires Voltio activities and all five current Codex databases.
-It discovers additional Codex/Voltio databases and retained CloudCLI/Hapi/Gemini
-stores. Reviewed current inventory: 24 databases. A changed required path fails
+`sqlite.json` requires Nanobot Voltio activities and all five current Codex
+databases. It discovers additional Codex/Nanobot Voltio databases, the Voltio
+gateway's `.voltio/state/*.sqlite` (memory, archive and gateway stores), and
+retained CloudCLI/Hapi/Gemini stores. Before removing Nanobot's profile, drop its
+`activities.db` entry from `required`, or every backup fails closed. Reviewed current inventory: 24 databases. A changed required path fails
 closed; review the policy after tool/schema upgrades. This is not automatic
 detection of every future database technology anywhere on the machine.
 
