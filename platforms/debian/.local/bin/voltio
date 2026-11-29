@@ -1,0 +1,4 @@
+#!/bin/sh
+# voltio: run the Voltio CLI from the Bebop checkout at ~/dev/voltio.
+# The build leaves dist/main.js non-executable, so call it through node.
+exec node "$HOME/dev/voltio/apps/cli/dist/main.js" "$@"
