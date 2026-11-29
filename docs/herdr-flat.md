@@ -191,9 +191,11 @@ branch, for reference only.
   - spaces closed lately (`view.json` `recent`);
   - zoxide;
   - a depth-3 `fd` scan of `~`;
-  - folders that past sessions ran in.
+  - folders that past sessions ran in;
+  - while searching, GitHub repos you haven't cloned (`↓` rows, see Remote repos).
 - **Ranking:** with an empty search, open spaces come first, then the rest by use. Typing
   ranks by fuzzy match, with the last folder name counting most, plus a smaller bonus for use.
+  Repo rows always come after folder rows: short repo names score high and there are many.
 - **Right panel:** the selected folder's git state, the agents running there, its 5 latest
   sessions, and its branches.
 
@@ -206,6 +208,18 @@ branch, for reference only.
 | Ctrl+Enter | Goes to the folder's open space |
 | Tab / Shift+Tab | Cycles the agent, remembered per folder |
 | → / ← | Enters or leaves the panel; there, Enter resumes a session, focuses a running agent, or opens a branch's checkout |
+| Ctrl+R | Refetches the GitHub repo list |
+
+**Remote repos:** the owners are `HERDR_LAUNCH_OWNERS` (no owners, no repo rows) and clones
+go to `HERDR_LAUNCH_CLONE_DIR`, the same settings as `herdr-launch`; the app's `exec` sees
+the `.zshrc` exports. The list is each owner's `gh repo list` minus archived repos and repos
+whose `origin` is already cloned anywhere under `~` (depth 4). It's cached in
+`~/.cache/flat-launch/repos.json`, refetched in the background once it's 12 hours old, and
+Ctrl+R refetches it. A failed fetch keeps the old list. Enter (or Shift+Enter) keeps the
+dialog open while `git clone --filter=blob:none` runs, then launches in the clone like any
+folder. A failed clone leaves git's last error line in the footer. Escape during a clone
+leaves it running but nothing opens. Branches of an uncloned repo aren't listed: making
+worktrees is still pending (below).
 
 **Agents:** `agents.json` lists them in Tab order, and the first is the default. It's read
 each time the launcher opens. An entry is one of:
@@ -254,8 +268,6 @@ the folder costs one full read.
 
 - **Remote machines:** pick a saved machine and search its folders. The old launcher asked
   for the machine first and ran everything over SSH.
-- **GitHub repos:** list uncloned repos for `HERDR_LAUNCH_OWNERS` and clone on pick, with a
-  cached list and a refresh.
 - **Making worktrees:** picking a branch with no checkout only says so. The old launcher
   handled a local branch, an `origin`-only branch, or a new name, into `~/worktrees`.
 - **New directory** under a picked folder (the old ctrl-n).
