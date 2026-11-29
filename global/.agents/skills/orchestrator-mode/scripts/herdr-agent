@@ -118,7 +118,9 @@ Report back with \`hc send $HC_TERMINAL_ID \"<summary or blocker>\"\` when done 
   # hc starts programs with the holder's bare launchd env; an interactive shell loads the zshrc exports (GITHUB_TOKEN etc.)
   local cmd_args=("${SHELL:-/bin/zsh}" -ic 'exec "$@"' herdr-agent)
   if [[ "$harness" == claude ]]; then
-    cmd_args+=(claude --model "$model" --permission-mode "$permission_mode" -n "$name")
+    # Pre-approve the report-back command so a child never stalls on a prompt just to say it is done.
+    # --allowedTools is variadic, so it goes first, before flags that end its list.
+    cmd_args+=(claude --allowedTools "Bash(hc send *)" --model "$model" --permission-mode "$permission_mode" -n "$name")
     [[ -n "$agent" ]] && cmd_args+=(--agent "$agent")
     if [[ "$resume" == 1 ]]; then cmd_args+=(--resume "$session"); else cmd_args+=(--session-id "$session"); fi
     [[ -n "$prompt" ]] && cmd_args+=("$prompt")
