@@ -19,3 +19,8 @@ export PATH="$BUN_INSTALL/bin:$PATH"
 # Android SDK: the same path on every machine, which projects' mise.toml files also expect.
 export ANDROID_HOME="$HOME/Android/Sdk"
 export PATH="$PATH:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator"
+
+# mise re-applies its PATH on every prompt, so a project's mise.toml wins over the PATH set here.
+if command -v mise >/dev/null 2>&1; then
+  eval "$(mise activate zsh)"
+fi
