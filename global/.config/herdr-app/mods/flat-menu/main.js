@@ -155,10 +155,24 @@ function shortcut(name, args) {
   return formatShortcut(k?.keys, window()?.platform === "macos");
 }
 
+// Herdr opens the terminal right-click menu itself and reads only the size from
+// mod.json, so it comes in Herdr's own frame (rounded corners, a shadow) even
+// with "frame": "none". That one hands its props to an unframed popup of this
+// same mod, at the pointer too, and closes. The tab and space menus are opened
+// unframed by the flat mods and skip this.
+const PANE_MENU = { mod: "flat-menu", kind: "popup", frame: "none", width: 372, height: 320 };
+const framed = (p) => p?.tab === "pane" && !p.flat;
+
 export default class Menu extends View {
   init(_props, cx) {
     this.at = 0;
     this.git = null;
+    if (framed(props())) {
+      const { overlay, ...rest } = props();
+      if (overlay) closeOverlay(overlay);
+      openOverlay({ ...PANE_MENU, props: { ...rest, flat: true } });
+      return;
+    }
     this.handle = cx.focus_handle();
     this.handle.focus();
     const p = props();
@@ -186,6 +200,7 @@ export default class Menu extends View {
   }
 
   render(cx) {
+    if (framed(props())) return div();
     const t = theme();
     const list = items(props(), this.git);
     return v_flex()

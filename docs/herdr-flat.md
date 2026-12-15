@@ -105,7 +105,9 @@ them.
 
 **Sizes that live outside the mod:**
 
-- The terminal right-click menu's width is `overlay.width` in `flat-menu/mod.json` (372px).
+- The terminal right-click menu's width is `PANE_MENU` in `flat-menu/main.js` (372px). Herdr
+  opens that menu in its own rounded frame and ignores `"frame": "none"`, so `flat-menu`
+  closes it and reopens itself unframed, as `flat-toast` does.
   Herdr's default is 220px, and JetBrains Mono at 13px needs more room than that.
 - Openers pass dialog sizes to `openOverlay`. For example, the new-worktree dialog is 460×225
   in `flat-menu` and `flat-new-menu`, and the remove dialog is 260px tall.
