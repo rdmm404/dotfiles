@@ -172,6 +172,9 @@ Leave the user's app and core running.
   block into the tracked `flat.json`.
 - **`layout.set` clears the layout's click state, including the theme choice.** Run
   `herdr-app do app.theme '{"name":"omarchy"}'` afterwards.
+- **Herdr's own settings frame has an API that mods don't.** Since 0.1.21 `frame/settings` imports
+  `unavailableLayoutOptions`, which is missing from `herdr.d.ts` and from every other mod.
+  `flat-settings` leaves it out, so it doesn't grey out layout options whose mod is missing.
 - **`cp`, `rm` and `mv` are interactive aliases in the user's shell.** Use `command cp -f` and
   so on.
 - **zsh doesn't split words in `$VAR`.** Use arrays.
