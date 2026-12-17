@@ -1,0 +1,11 @@
+[Unit]
+Description=Link the house's public IP to NextDNS
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/nextdns-link-ip
+TimeoutStartSec=90
+# Only log problems, not every successful run. The script prints only errors,
+# so log its output as errors or LogLevelMax would drop it.
+SyslogLevel=err
+LogLevelMax=notice

@@ -1,0 +1,10 @@
+[Unit]
+Description=Link the house's public IP to NextDNS every 5 minutes
+
+[Timer]
+# Bebop runs the same job 2 minutes later.
+OnCalendar=*:0/5
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

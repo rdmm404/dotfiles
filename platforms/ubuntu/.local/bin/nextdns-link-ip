@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Tell NextDNS this house's current public IP, so plain DNS from the router
+# keeps using our profile after the ISP changes the address.
+# NEXTDNS_LINK_URL is private: it lives in ~/.config/nextdns/link.env (mode 600).
+set -euo pipefail
+
+env_file="${NEXTDNS_LINK_ENV:-$HOME/.config/nextdns/link.env}"
+# shellcheck source=/dev/null
+. "$env_file"
+: "${NEXTDNS_LINK_URL:?missing in $env_file}"
+
+# IPv4 only: the linked IP is the house's IPv4 address.
+# The URL goes in through stdin so it never shows up in the process list.
+printf 'url = "%s"\n' "$NEXTDNS_LINK_URL" |
+  curl -4 -fsS --max-time 20 --retry 2 -o /dev/null -K -

@@ -1,0 +1,10 @@
+[Unit]
+Description=Link the house's public IP to NextDNS every 5 minutes
+
+[Timer]
+# Nautilus runs the same job 2 minutes earlier.
+OnCalendar=*:2/5
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target
