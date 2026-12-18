@@ -8,6 +8,7 @@
 #   wait       [target | --children any|all] [--timeout S]
 #   status     [target]
 #   read       <target> [--lines N]
+#   last       <target|session_id> [N] [-n N | --messages N]
 #   keys       <target> <keys...>
 #   interrupt  <target>
 #   kill       <target>
@@ -33,6 +34,13 @@ current_space() {
   fi
 }
 
+default_agent() {
+  local cfg="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.jsonc"
+  [[ -f "$cfg" ]] || cfg="${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json"
+  [[ -f "$cfg" ]] || return 0
+  sed -n 's/^[[:space:]]*"default_agent"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$cfg" | head -n 1
+}
+
 cmd_spawn() {
   local harness="opencode" model="" permission_mode="auto"
   local dir="" name="" space="" tab="" agent="" prompt="" prompt_file="" session="" report_hint=1
@@ -56,26 +64,38 @@ cmd_spawn() {
   done
 
   [[ -n "$dir" && -n "$name" ]] || die "spawn requires --dir and --name"
+  if [[ "$harness" == opencode && -z "$agent" ]]; then
+    agent=$(default_agent)
+  fi
   if [[ -n "$prompt_file" ]]; then
     [[ -f "$prompt_file" ]] || die "prompt file not found: $prompt_file"
     prompt=$(cat "$prompt_file")
   fi
 
+  local slug
+  slug=$(slugify "$name")
+
+  # Fail fast before creating/prompting a session if a live terminal already holds this name.
+  local existing
+  if existing=$(hc get --json "$slug" 2>/dev/null) && [[ "$(printf '%s' "$existing" | jq -r '.state // empty')" == "live" ]]; then
+    die "a live terminal is already named \"$slug\" ($(printf '%s' "$existing" | jq -r '.address // "unknown"')); pick another name or kill it first"
+  fi
+
   local resume=0
   case "$harness" in
-    opencode) model="${model:-google-vertex/claude-sonnet-5-5@default#medium}" ;;
+    opencode) ;;
     claude) model="${model:-sonnet}" ;;
     *) die "unknown harness: $harness (expected opencode or claude)" ;;
   esac
 
+  local provider="" id="" variant=""
   if [[ "$harness" == claude ]]; then
     # Claude Code takes a caller-chosen session UUID, so no API round trip is needed.
     if [[ -n "$session" ]]; then resume=1; else session=$(uuidgen | tr '[:upper:]' '[:lower:]'); fi
-  else
-    local provider="${model%%/*}"
+  elif [[ -n "$model" ]]; then
+    provider="${model%%/*}"
     local rest="${model#*/}"
-    local id="${rest%%#*}"
-    local variant=""
+    id="${rest%%#*}"
     [[ "$rest" == *"#"* ]] && variant="${rest#*#}"
   fi
 
@@ -90,7 +110,9 @@ cmd_spawn() {
       --arg v "$variant" \
       --arg d "$dir" \
       --arg a "$agent" \
-      '{title: $t, location: {directory: $d}, model: ({providerID: $p, id: $i} + (if $v == "" then {} else {variant: $v} end))} + (if $a == "" then {} else {agent: $a} end)')
+      '{title: $t, location: {directory: $d}}
+       + (if $a == "" then {} else {agent: $a} end)
+       + (if $p == "" then {} else {model: ({providerID: $p, id: $i} + (if $v == "" then {} else {variant: $v} end))} end)')
 
     session=$(opencode api post /api/session --data "$body" | jq -r '.data.id')
   fi
@@ -108,9 +130,6 @@ Report back with \`hc send $HC_TERMINAL_ID \"<summary or blocker>\"\` when done 
     fi
   fi
 
-  local slug
-  slug=$(slugify "$name")
-
   local hc_args=(--bg --json --name "$slug" --cwd "$dir")
   [[ -n "$space" ]] && hc_args+=(--label "herdr.space=$space")
   [[ -n "$tab" ]] && hc_args+=(--label "herdr.tab=$tab")
@@ -126,12 +145,19 @@ Report back with \`hc send $HC_TERMINAL_ID \"<summary or blocker>\"\` when done 
     [[ -n "$prompt" ]] && cmd_args+=("$prompt")
   else
     cmd_args+=(opencode -s "$session")
-    [[ -n "$prompt" ]] && cmd_args+=(--prompt "$prompt")
   fi
 
   local run_out addr
   run_out=$(hc run "${hc_args[@]}" "${cmd_args[@]}")
   addr=$(printf '%s' "$run_out" | jq -r '.address')
+
+  # Submit the initial prompt via the OpenCode server API *after* `hc run` succeeds
+  # (avoids both the `opencode --prompt` TUI startup race and orphaned running sessions if `hc run` fails).
+  if [[ "$harness" == opencode && -n "$prompt" ]]; then
+    local prompt_body
+    prompt_body=$(jq -n --arg t "$prompt" '{text: $t}')
+    opencode api post "/api/session/$session/prompt" --data "$prompt_body" >/dev/null
+  fi
 
   jq -n \
     --arg terminal "$addr" \
@@ -208,6 +234,83 @@ cmd_read() {
   hc read --lines "$lines" "$target"
 }
 
+cmd_last() {
+  local target="" n=1 n_set=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      -n|--messages)
+        [[ $# -ge 2 ]] || die "$1 requires a count"
+        n="$2"; n_set=1; shift 2 ;;
+      -*) die "unknown last arg: $1" ;;
+      *)
+        if [[ -z "$target" ]]; then
+          target="$1"
+        elif [[ "$n_set" == 0 ]]; then
+          n="$1"; n_set=1
+        else
+          die "unexpected extra arg: $1"
+        fi
+        shift
+        ;;
+    esac
+  done
+
+  [[ -n "$target" ]] || die "last requires <target|session_id>"
+  [[ "$n" =~ ^[1-9][0-9]*$ ]] || die "invalid message count: $n"
+
+  local session=""
+  if [[ "$target" == ses* ]]; then
+    session="$target"
+  else
+    local info
+    info=$(hc get --json "$target" 2>/dev/null) || die "terminal not found: $target"
+    session=$(printf '%s' "$info" | jq -r '
+      (.argv // []) as $a
+      | [range(0; ($a | length) - 1)
+         | select($a[.] == "-s")
+         | $a[. + 1]
+         | select(type == "string" and startswith("ses"))]
+      | .[0] // empty')
+    [[ -n "$session" ]] || die "no OpenCode session id found in argv for $target"
+  fi
+
+  local collected="[]" cursor="" count=0
+  while :; do
+    local url="/api/session/$session/message?limit=100"
+    [[ -n "$cursor" ]] && url="${url}&cursor=${cursor}"
+
+    local resp
+    resp=$(opencode api get "$url" 2>/dev/null) || die "failed to fetch messages for session $session"
+
+    local page_items
+    page_items=$(printf '%s' "$resp" | jq -c '
+      [ .data[]?
+        | select(.type == "user" or .type == "assistant")
+        | {
+            role: .type,
+            text: (if .type == "user"
+                   then (.text // "")
+                   else ([.content[]? | select(.type == "text") | (.text // "")] | join("\n"))
+                   end | sub("\\s+$"; ""))
+          }
+        | select(.text | test("\\S"))
+      ]')
+
+    collected=$(jq -cn --argjson a "$collected" --argjson b "$page_items" --argjson n "$n" '($a + $b)[0:$n]')
+    count=$(printf '%s' "$collected" | jq 'length')
+    cursor=$(printf '%s' "$resp" | jq -r '.cursor.next // empty')
+
+    if [[ "$count" -ge "$n" || -z "$cursor" ]]; then
+      break
+    fi
+  done
+
+  [[ "$count" -gt 0 ]] || die "no text messages found in session $session"
+
+  printf '%s' "$collected" | jq -r '
+    reverse | map("[\(.role)]\n\(.text)") | join("\n---\n")'
+}
+
 cmd_keys() {
   local target="${1:-}"
   [[ -n "$target" && $# -ge 2 ]] || die "keys requires <target> <keys...>"
@@ -238,6 +341,7 @@ case "$sub" in
   wait) cmd_wait "$@" ;;
   status) cmd_status "$@" ;;
   read) cmd_read "$@" ;;
+  last) cmd_last "$@" ;;
   keys) cmd_keys "$@" ;;
   interrupt) cmd_interrupt "$@" ;;
   kill) cmd_kill "$@" ;;
