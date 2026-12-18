@@ -240,14 +240,17 @@ stores.
 |---|---|---|---|
 | Claude | `~/.claude/projects/*/*.jsonl` | last `custom-title`, else `ai-title` | `claude --resume <id>` |
 | pi | `~/.pi/agent/sessions` | `session_info` `name` | `pi --session <file>` |
+| OpenCode | `~/.local/share/opencode/opencode.db` (`session_v2`) | `title` | `opencode --session <id>` |
 
-Without a title, a session shows its first prompt. For each agent running in a folder, its
-newest session there is hidden, since that's the one already open.
+Without a title, a session shows its first prompt. Sessions whose folder no longer exists on
+disk are skipped. For each agent running in a folder, its open session (matched by title, else
+its newest session there) is hidden.
 
-The stores are hundreds of MB, and a title line can be anywhere in a file, so `sessions.py`
-caches in `~/.cache/flat-launch/`. Session files only grow, so `sessions.json` keeps each
+The JSONL stores are hundreds of MB, and a title line can be anywhere in a file, so `sessions.py`
+caches them in `~/.cache/flat-launch/`. Session files only grow, so `sessions.json` keeps each
 file's offset (at a line end) and what was found so far, and a run reads only the lines added
-since. A file smaller than its offset is read again in full. `sessions-list.json` is the last
+since. A file smaller than its offset is read again in full. OpenCode's SQLite DB is queried
+read-only on each run. `sessions-list.json` is the last
 list printed: the launcher shows it on open, and the script's result replaces it. Deleting
 the folder costs one full read.
 
@@ -276,7 +279,7 @@ the folder costs one full read.
 - **Making worktrees:** picking a branch with no checkout only says so. The old launcher
   handled a local branch, an `origin`-only branch, or a new name, into `~/worktrees`.
 - **New directory** under a picked folder (the old ctrl-n).
-- **More session stores:** OpenCode (SQLite, `~/.local/share/opencode`) and Codex.
+- **More session stores:** Codex.
 - **Untitled sessions:** pi sessions without a name show their first prompt. That reads
   poorly, and it would make searching sessions noisy.
 - **Typed path:** Enter on a path that exists but isn't in the list.

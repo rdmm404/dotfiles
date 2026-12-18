@@ -59,7 +59,7 @@ const ORIGINS = `fd -H -d4 -g .git -E node_modules -E .cache -E .local -E Librar
 // program's icon and name. Missing or broken: these.
 const DEFAULT_AGENTS = ["claude", "codex", "pi", "opencode"];
 // sessions.py's agent names as Herdr program keys, and the reverse for apps.
-const PROGRAM = { claude: "claude", pi: "pi" };
+const PROGRAM = { claude: "claude", pi: "pi", opencode: "opencode" };
 const APP = { "claude-code": "claude" };
 
 // ~ scan: like herdr-launch's, minus the agents' own session stores.
@@ -372,8 +372,8 @@ export default class Launch extends View {
   }
 
   // The panel's rows: agents running here, the last sessions, then branches.
-  // A running agent's own session isn't one to resume: the newest session per
-  // agent that is running here is left out.
+  // A running agent's own session isn't one to resume: match running agents by
+  // title first, and for any unmatched running agent drop its newest session.
   panelItems(folder, cx) {
     const g = this.gitOf(folder, cx);
     const roots = this.roots(folder);
@@ -382,10 +382,13 @@ export default class Launch extends View {
     const byAddress = new Map(terminals().map((x) => [x.address, x]));
     const live = agents().filter((a) => ids.has(a.space)).map((a) => ({ ...a,
       title: byAddress.get(a.address)?.labels?.[`session_title.${a.program?.key}`] || a.title?.replace(/^OC \| /, "") }));
-    const running = new Set(live.map((a) => APP[a.app] ?? a.app));
+    const agentKey = (a) => APP[a.app] ?? a.app ?? a.program?.key;
+    const here = this.sessions.filter((s) => roots.includes(s.folder));
+    const liveTitles = new Set(live.filter((a) => a.title).map((a) => `${agentKey(a)}\0${a.title}`));
+    const unmatched = new Set(live.filter((a) => !a.title || !here.some((s) => s.agent === agentKey(a) && s.title === a.title)).map(agentKey));
     const skipped = new Set();
-    const past = this.sessions.filter((s) => roots.includes(s.folder))
-      .filter((s) => !(running.has(s.agent) && !skipped.has(s.agent) && skipped.add(s.agent)));
+    const past = here.filter((s) => !liveTitles.has(`${s.agent}\0${s.title}`)
+      && !(unmatched.has(s.agent) && !skipped.has(s.agent) && skipped.add(s.agent)));
     return [
       ...live.map((a) => ({ kind: "agent", a, what: { folder, focus: a } })),
       ...past.slice(0, SESSIONS).map((s) => ({ kind: "session", s, what: { folder, session: s } })),
