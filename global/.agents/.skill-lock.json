@@ -1,16 +1,4 @@
 {
-  "version": 3,
-  "skills": {
-    "find-skills": {
-      "source": "vercel-labs/skills",
-      "sourceType": "github",
-      "sourceUrl": "https://github.com/vercel-labs/skills.git",
-      "skillPath": "skills/find-skills/SKILL.md",
-      "skillFolderHash": "eb6a23305aea6e340d14b9de3766e721f9f4861b",
-      "installedAt": "2026-07-09T04:08:12.414Z",
-      "updatedAt": "2026-07-09T04:08:12.414Z"
-    }
-  },
   "dismissed": {
     "findSkillsPrompt": true
   },
@@ -20,12 +8,29 @@
     "codex",
     "cursor",
     "droid",
+    "fx",
     "gemini-cli",
     "github-copilot",
+    "goose",
     "kilo",
     "kimi-code-cli",
     "opencode",
+    "pi",
     "warp",
-    "zed"
-  ]
+    "zed",
+    "zencoder",
+    "claude-code"
+  ],
+  "skills": {
+    "find-skills": {
+      "installedAt": "2026-07-09T04:08:12.414Z",
+      "skillFolderHash": "eb6a23305aea6e340d14b9de3766e721f9f4861b",
+      "skillPath": "skills/find-skills/SKILL.md",
+      "source": "vercel-labs/skills",
+      "sourceType": "github",
+      "sourceUrl": "https://github.com/vercel-labs/skills.git",
+      "updatedAt": "2026-07-09T04:08:12.414Z"
+    }
+  },
+  "version": 3
 }
