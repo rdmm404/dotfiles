@@ -79,6 +79,47 @@ open_space() {
   printf '%s\n' "$space"
 }
 
+# Clone gitignored Python venvs from the main checkout (APFS CoW when available)
+# and rewrite their hardcoded paths so scripts and activate work standalone.
+clone_venvs() {
+  src_root=$1 dst_root=$2
+  for d in .venv venv env; do
+    src=$src_root/$d dst=$dst_root/$d
+    [ -f "$src/pyvenv.cfg" ] || continue
+    [ ! -e "$dst" ] || continue
+    git -C "$dst_root" check-ignore -q "$d/" 2>/dev/null || continue
+    if ! cp -cR "$src" "$dst" 2>/dev/null; then
+      rm -rf "$dst"
+      if ! cp -R "$src" "$dst" 2>/dev/null; then
+        rm -rf "$dst"
+        warn "failed to clone $d from $src_root"
+        continue
+      fi
+    fi
+    py=$dst/bin/python
+    [ -x "$py" ] || py=$(command -v python3 || true)
+    if [ -n "$py" ]; then
+      "$py" - "$src" "$dst" <<'PY' || warn "failed to rewrite venv paths in $dst"
+import os, sys
+src, dst = sys.argv[1].encode(), sys.argv[2].encode()
+targets = [os.path.join(dst.decode(), "pyvenv.cfg")]
+bin_dir = os.path.join(dst.decode(), "bin")
+if os.path.isdir(bin_dir):
+    targets.extend(os.path.join(bin_dir, n) for n in os.listdir(bin_dir))
+for p in targets:
+    if os.path.islink(p) or not os.path.isfile(p):
+        continue
+    with open(p, "rb") as f:
+        data = f.read()
+    if b"\x00" in data or src not in data:
+        continue
+    with open(p, "wb") as f:
+        f.write(data.replace(src, dst))
+PY
+    fi
+  done
+}
+
 create() {
   branch= base= cwd=. focus=0
   while [ $# -gt 0 ]; do
@@ -112,6 +153,7 @@ create() {
     else
       git -C "$main" worktree add -b "$branch" "$path" "${base:-HEAD}" >&2
     fi
+    clone_venvs "$main" "$path"
   fi
   space=$(open_space "$path" "$branch" "$focus")
   if command -v jq >/dev/null 2>&1; then
