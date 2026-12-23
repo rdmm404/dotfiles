@@ -115,6 +115,7 @@
     "cmd-]": "flat-agents.next",
     "cmd-[": "flat-agents.prev",
     "alt-z": "flat-agents.toggle-children",
-    "alt-o": "flat-agents.open-pr"
+    "alt-o": "flat-agents.open-pr",
+    "cmd-shift-h": "mod.open:flat-handoff"
   }
 }

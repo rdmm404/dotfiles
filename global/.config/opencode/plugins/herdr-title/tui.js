@@ -1,4 +1,4 @@
-import { inHerdr, reportTitle } from "../../../herdr/title-report.mjs"
+import { inHerdr, reportTitle, reportSessionId } from "../../../herdr/title-report.mjs"
 
 export default {
   id: "herdr-title.tui",
@@ -21,9 +21,12 @@ export default {
       if (key === lastKey && Date.now() - sentAt < 15000) return
       pending = true
       try {
-        const ok = await reportTitle("opencode", session.title,
-          () => !disposed && selected()?.id === session.id && selected()?.title === session.title)
-        if (ok) { lastKey = key; sentAt = Date.now() }
+        const isCurrent = () => !disposed && selected()?.id === session.id && selected()?.title === session.title
+        const [titleOk, idOk] = await Promise.all([
+          reportTitle("opencode", session.title, isCurrent),
+          reportSessionId("opencode", session.id, isCurrent),
+        ])
+        if (titleOk && idOk) { lastKey = key; sentAt = Date.now() }
       } finally { pending = false }
     }
     // Polling also catches route changes, which aren't server events.

@@ -1,0 +1,5 @@
+{
+  "place": "none",
+  "title": "Handoff",
+  "overlay": { "kind": "dialog", "width": 540, "height": 295, "frame": "none" }
+}

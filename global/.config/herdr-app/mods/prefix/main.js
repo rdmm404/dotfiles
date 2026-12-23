@@ -4,7 +4,7 @@
 
 import { View, div } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { commands, props, run, closeOverlay, theme, settings, shared, setShared, layout, window } from "herdr";
+import { commands, props, run, openOverlay, closeOverlay, theme, settings, shared, setShared, layout, window, panes, terminals, focused, spaces, hc, notify } from "herdr";
 
 const PREFIX = "ctrl-space";
 let bound = false;
@@ -16,7 +16,7 @@ let bound = false;
 const BINDINGS = {
   "c": "tab.new",
   "r": "tab.rename",
-  "k": "tab.close",
+  "k": "k9s",
   "n": "tab.next",
   "p": "tab.prev",
   "1": "tab.select:1",
@@ -41,6 +41,7 @@ const BINDINGS = {
   "?": "app.help",
   "d": "window.close",
   "b": "layout.toggle:sidebar",
+  "shift-h": "mod.open:flat-handoff",
   "space": "mod.open:flat-launch",
 };
 const MODIFIER_KEYS = new Set(["shift", "control", "ctrl", "alt", "super", "cmd", "meta", "fn", "win", "platform", "function"]);
@@ -66,7 +67,6 @@ const FLAT = {
   "app.settings": ["mod.open", { name: "flat-settings" }],
   "app.help": ["mod.open", { name: "flat-help" }],
   "tab.rename": ["flat-tabs.rename-tab"],
-  "tab.close": ["flat-tabs.close-tab"],
   "space.rename": ["flat-tabs.rename-space"],
   "space.close": ["flat-tabs.close-space"],
 };
@@ -93,7 +93,122 @@ function toggleFlatSidebar() {
   });
 }
 
-function invoke(action) {
+function terminalMachine(addr) {
+  const slash = addr?.indexOf("/") ?? -1;
+  return slash >= 0 ? addr.slice(0, slash) : null;
+}
+
+function isK9sTerm(t) {
+  if (!t || t.state !== "live") return false;
+  if (t.name === "k9s") return true;
+  if (t.program?.key === "k9s" || t.program?.name?.toLowerCase() === "k9s") return true;
+  const bin = t.argv?.[0]?.split("/").pop();
+  return bin === "k9s";
+}
+
+function isK9sPane(p, termByAddr) {
+  if (p.name === "k9s") return true;
+  if (p.program?.key === "k9s" || p.program?.name?.toLowerCase() === "k9s") return true;
+  return p.terminal ? isK9sTerm(termByAddr.get(p.terminal)) : false;
+}
+
+function openK9sPeek(addr) {
+  const id = openOverlay({
+    kind: "dialog",
+    width: 0.88,
+    height: 0.88,
+    layout: {
+      id: "k9s-peek",
+      type: "column",
+      children: [
+        { id: "k9s-peek-bar", type: "block", size: { px: 32 }, content: { mod: "peek", props: { terminal: addr } } },
+        { id: "k9s-peek-term", type: "block", content: { terminal: addr } },
+      ],
+    },
+  });
+  setShared("k9s.peek", id);
+  return id;
+}
+
+function toggleK9s(cx, overlay, openedFrom) {
+  const cur = openedFrom ?? focused();
+  const curMachine = spaces().find((s) => s.active)?.machine ?? null;
+  const liveTerms = terminals().filter((t) => t.state === "live");
+  const termByAddr = new Map(liveTerms.map((t) => [t.address, t]));
+  const allPanes = panes();
+  const k9sPanes = allPanes.filter(
+    (p) => p.terminal && terminalMachine(p.terminal) === curMachine && isK9sPane(p, termByAddr),
+  );
+
+  // 1. Already a real pane in the current tab: park it if focused, else focus it.
+  const inTab = k9sPanes.find((p) => p.tab === cur?.tab);
+  if (inTab) {
+    closeOverlay(overlay);
+    return inTab.focused || cur?.pane === inTab.pane
+      ? run("terminal.park", { terminal: inTab.terminal })
+      : run("pane.focus", { pane: inTab.pane });
+  }
+
+  // 2. Open as a real pane in another tab/space on this machine: jump to it.
+  if (k9sPanes[0]) {
+    closeOverlay(overlay);
+    return run("pane.focus", { pane: k9sPanes[0].pane });
+  }
+
+  // 3. Running parked in the background: toggle its floating peek.
+  const paneTerms = new Set(allPanes.map((p) => p.terminal).filter(Boolean));
+  const parked = liveTerms.find(
+    (t) => !paneTerms.has(t.address) && terminalMachine(t.address) === curMachine && isK9sTerm(t),
+  );
+  if (parked) {
+    closeOverlay(overlay);
+    const peekId = shared("k9s.peek");
+    if (cur?.terminal === parked.address && !cur?.pane) {
+      setShared("k9s.peek", null);
+      return peekId ? closeOverlay(String(peekId)) : run("overlay.close", {});
+    }
+    return openK9sPeek(parked.address);
+  }
+
+  // 4. Not running yet: start parked via login shell (so XDG_CONFIG_HOME / PATH /
+  // KUBECONFIG load), then open floating peek.
+  const args = ["run", "--bg", "--json", "--no-parent", "--rm", "--name", "k9s"];
+  if (curMachine) args.push("--on", curMachine);
+  args.push("--", "sh", "-c", 'exec "${SHELL:-/bin/sh}" -lic "exec k9s"');
+  hc(args).then(
+    (res) => {
+      if (res.code !== 0) {
+        closeOverlay(overlay);
+        notify({ title: "k9s failed to start", body: (res.stderr || res.stdout || "").trim(), level: "error" });
+        return;
+      }
+      let addr = null;
+      try { addr = JSON.parse(res.stdout)?.address ?? null; } catch {}
+      if (!addr) {
+        closeOverlay(overlay);
+        return;
+      }
+      const openPeek = (tries) => {
+        if (terminals().some((t) => t.address === addr) || tries >= 25) {
+          closeOverlay(overlay);
+          openK9sPeek(addr);
+          return;
+        }
+        cx.timer.after(40, () => openPeek(tries + 1));
+      };
+      openPeek(0);
+    },
+    (err) => {
+      closeOverlay(overlay);
+      notify({ title: "k9s failed to start", body: String(err?.message ?? err), level: "error" });
+    },
+  );
+}
+
+function invoke(action, cx, overlay, openedFrom) {
+  if (action === "k9s") return toggleK9s(cx, overlay, openedFrom);
+  if (action === "mod.open:flat-handoff" && openedFrom) setShared("flat-handoff.from", openedFrom);
+  closeOverlay(overlay);
   if (shared("layout") === "flat" && action === "layout.toggle:sidebar") return toggleFlatSidebar();
   if (shared("layout") === "flat" && FLAT[action]) return run(...FLAT[action]);
   const at = action.indexOf(":");
@@ -107,6 +222,7 @@ function invoke(action) {
 
 export default class Prefix extends View {
   init(_props, cx) {
+    this.openedFrom = focused();
     if (!bound) {
       bound = true;
       cx.bind_keys([{ keystroke: PREFIX, action: "prefix_launch", context: "Prefix" }]);
@@ -118,12 +234,17 @@ export default class Prefix extends View {
   }
 
   press(e, cx) {
-    if (MODIFIER_KEYS.has(e.key)) return;
+    if (this.busy || MODIFIER_KEYS.has(e.key)) return;
     cx.stop_propagation();
     const tried = [e.keystroke, e.key_char, e.key, e.modifiers?.shift ? `shift-${e.key}` : null];
     const key = tried.find((k) => k && Object.hasOwn(BINDINGS, k));
-    closeOverlay(props().overlay);
-    if (key) invoke(BINDINGS[key]);
+    const overlay = props().overlay;
+    if (!key) {
+      closeOverlay(overlay);
+      return;
+    }
+    this.busy = true;
+    invoke(BINDINGS[key], cx, overlay, this.openedFrom);
   }
 
   render(cx) {
@@ -135,9 +256,8 @@ export default class Prefix extends View {
       .id("prefix")
       .key_context("Prefix")
       .track_focus(this.handle)
-      .on_action("prefix_launch", () => {
-        closeOverlay(props().overlay);
-        invoke(BINDINGS["space"]);
+      .on_action("prefix_launch", (_e, cx) => {
+        invoke(BINDINGS["space"], cx, props().overlay, this.openedFrom);
       })
       .on_key_down((e, cx) => this.press(e, cx))
       .w_full()

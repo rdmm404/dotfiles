@@ -1,0 +1,610 @@
+#!/usr/bin/env python3
+"""Automate agent session handoffs for the Herdr app.
+
+Two subcommands:
+  herdr-handoff resolve --terminal <addr>
+      Inspect a Herdr core terminal and locate the running agent session
+      (opencode, claude, or pi). Prefers the exact `session_id.<agent>` label;
+      falls back to matching `session_title.<agent>` / cwd in the agent stores.
+
+  herdr-handoff run --source-agent ... --session-id ... [options]
+      Fork the source session headlessly (leaving the live agent untouched),
+      generate a handoff markdown file in $TMPDIR using the handoff skill,
+      optionally close the old Herdr tab once the file is safely written, and
+      exec into the target agent pointed at that handoff file.
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+
+SUPPORTED_AGENTS = ("opencode", "claude", "pi")
+APP_ALIASES = {
+    "opencode": "opencode",
+    "claude": "claude",
+    "claude-code": "claude",
+    "pi": "pi",
+}
+DEFAULT_SKILL_PATHS = (
+    "~/.agents/skills/handoff/SKILL.md",
+    "~/.claude/skills/handoff/SKILL.md",
+)
+
+
+def detect_agent(term: dict[str, Any]) -> str | None:
+    status = term.get("status")
+    if isinstance(status, dict):
+        app = APP_ALIASES.get(str(status.get("app") or "").lower())
+        if app:
+            return app
+    labels = term.get("labels") or {}
+    for prefix in ("session_id.", "session_title."):
+        for agent in SUPPORTED_AGENTS:
+            if labels.get(f"{prefix}{agent}"):
+                return agent
+    fg = term.get("foreground") or {}
+    fg_name = Path(str(fg.get("name") or "")).name.lower()
+    if fg_name in APP_ALIASES:
+        return APP_ALIASES[fg_name]
+    for arg in fg.get("argv") or term.get("argv") or []:
+        name = Path(str(arg)).name.lower()
+        if name in APP_ALIASES:
+            return APP_ALIASES[name]
+    return None
+
+
+def clean_title(agent: str, term: dict[str, Any]) -> str:
+    labels = term.get("labels") or {}
+    labeled = str(labels.get(f"session_title.{agent}") or "").strip()
+    if labeled:
+        return labeled
+    raw = str(term.get("title") or "").strip()
+    if agent == "opencode" and raw.startswith("OC | "):
+        return raw[5:].strip()
+    return raw
+
+
+def opencode_db_path() -> str | None:
+    home = os.path.expanduser("~")
+    data = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
+    override = os.environ.get("OPENCODE_DB")
+    if override:
+        if override == ":memory:":
+            return None
+        return override if os.path.isabs(override) else os.path.join(data, "opencode", override)
+    return os.path.join(data, "opencode", "opencode.db")
+
+
+def format_opencode_model(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    try:
+        m = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return None
+    if not isinstance(m, dict):
+        return None
+    provider = m.get("providerID")
+    model_id = m.get("id")
+    if not provider or not model_id:
+        return None
+    slug = f"{provider}/{model_id}"
+    variant = m.get("variant")
+    if variant:
+        slug = f"{slug}#{variant}"
+    return slug
+
+
+def opencode_lookup(
+    session_id: str | None,
+    title: str,
+    cwd: str | None,
+) -> dict[str, Any] | None:
+    db = opencode_db_path()
+    if not db or not os.path.isfile(db):
+        return None
+    try:
+        con = sqlite3.connect(f"{Path(db).as_uri()}?mode=ro", uri=True, timeout=1.0)
+    except sqlite3.Error:
+        return None
+    try:
+        norm_cwd = cwd.rstrip("/") or "/" if cwd else None
+
+        def row_to_info(row: tuple[Any, ...], source: str) -> dict[str, Any]:
+            sid, directory, rtitle, agent_name, model_json = row
+            folder = (directory or "").rstrip("/") or "/"
+            return {
+                "session_id": sid,
+                "session_source": source,
+                "title": (rtitle or "").strip() or title,
+                "cwd": folder if os.path.isdir(folder) else cwd,
+                "session_agent": agent_name or None,
+                "session_model": format_opencode_model(model_json),
+            }
+
+        if session_id:
+            row = con.execute(
+                "SELECT id, directory, title, agent, model FROM session_v2 WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+            if row:
+                return row_to_info(row, "label")
+            return {
+                "session_id": session_id,
+                "session_source": "label",
+                "title": title,
+                "cwd": cwd,
+                "session_agent": None,
+                "session_model": None,
+            }
+
+        rows = con.execute(
+            "SELECT id, directory, title, agent, model FROM session_v2 "
+            "WHERE parent_id IS NULL AND time_archived IS NULL "
+            "ORDER BY time_updated DESC LIMIT 200"
+        ).fetchall()
+
+        if title:
+            exact_both = [
+                r for r in rows
+                if (r[2] or "").strip() == title and ((r[1] or "").rstrip("/") or "/") == norm_cwd
+            ]
+            if exact_both:
+                return row_to_info(exact_both[0], "title_cwd_match")
+            exact_title = [r for r in rows if (r[2] or "").strip() == title]
+            if exact_title:
+                return row_to_info(exact_title[0], "title_match")
+
+        if norm_cwd:
+            cwd_matches = [r for r in rows if ((r[1] or "").rstrip("/") or "/") == norm_cwd]
+            if cwd_matches:
+                return row_to_info(cwd_matches[0], "cwd_match")
+        return None
+    except sqlite3.Error:
+        return None
+    finally:
+        con.close()
+
+
+def scan_jsonl_sessions(
+    pattern: str,
+    parser,
+    session_id: str | None,
+    title: str,
+    cwd: str | None,
+) -> dict[str, Any] | None:
+    files = glob.glob(pattern)
+    files.sort(key=lambda p: os.path.getmtime(p) if os.path.exists(p) else 0, reverse=True)
+    norm_cwd = cwd.rstrip("/") or "/" if cwd else None
+
+    if session_id:
+        for path in files[:200]:
+            if path == session_id or os.path.basename(path)[:-6] == session_id or session_id in os.path.basename(path):
+                info = parser(path)
+                if info:
+                    info["session_source"] = "label"
+                    return info
+        return {
+            "session_id": session_id,
+            "session_source": "label",
+            "title": title,
+            "cwd": cwd,
+            "session_agent": None,
+            "session_model": None,
+        }
+
+    candidates = []
+    for path in files[:150]:
+        info = parser(path)
+        if info:
+            candidates.append(info)
+
+    if title:
+        for c in candidates:
+            c_cwd = (c.get("cwd") or "").rstrip("/") or "/"
+            if c.get("title") == title and c_cwd == norm_cwd:
+                c["session_source"] = "title_cwd_match"
+                return c
+        for c in candidates:
+            if c.get("title") == title:
+                c["session_source"] = "title_match"
+                return c
+
+    if norm_cwd:
+        for c in candidates:
+            c_cwd = (c.get("cwd") or "").rstrip("/") or "/"
+            if c_cwd == norm_cwd:
+                c["session_source"] = "cwd_match"
+                return c
+    return None
+
+
+def parse_claude_file(path: str) -> dict[str, Any] | None:
+    sid = os.path.basename(path)[:-6]
+    custom = ai = cwd = None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if '"custom-title"' in line or '"ai-title"' in line or (cwd is None and '"cwd"' in line):
+                    try:
+                        d = json.loads(line)
+                    except ValueError:
+                        continue
+                    t = d.get("type")
+                    if t == "custom-title" and d.get("customTitle"):
+                        custom = d["customTitle"]
+                    elif t == "ai-title" and d.get("aiTitle"):
+                        ai = d["aiTitle"]
+                    if cwd is None and d.get("cwd"):
+                        cwd = d["cwd"]
+    except OSError:
+        return None
+    return {
+        "session_id": sid,
+        "title": custom or ai or "",
+        "cwd": cwd,
+        "session_agent": None,
+        "session_model": None,
+    }
+
+
+def parse_pi_file(path: str) -> dict[str, Any] | None:
+    name = cwd = None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for idx, line in enumerate(f):
+                if idx == 0 or '"session_info"' in line:
+                    try:
+                        d = json.loads(line)
+                    except ValueError:
+                        continue
+                    if d.get("type") == "session" and d.get("cwd"):
+                        cwd = d["cwd"]
+                    elif d.get("type") == "session_info" and d.get("name"):
+                        name = d["name"]
+    except OSError:
+        return None
+    return {
+        "session_id": path,
+        "title": name or "",
+        "cwd": cwd,
+        "session_agent": None,
+        "session_model": None,
+    }
+
+
+def resolve_terminal(term: dict[str, Any]) -> dict[str, Any]:
+    addr = term.get("address")
+    agent = detect_agent(term)
+    if not agent:
+        return {"ok": False, "terminal": addr, "error": "Focused pane is not a supported agent (opencode, claude, pi)."}
+
+    labels = term.get("labels") or {}
+    labeled_id = str(labels.get(f"session_id.{agent}") or "").strip() or None
+    title = clean_title(agent, term)
+    term_cwd = term.get("cwd") or (term.get("foreground") or {}).get("cwd")
+    status_obj = term.get("status")
+    status_state = status_obj.get("state") if isinstance(status_obj, dict) else (status_obj if isinstance(status_obj, str) else None)
+
+    home = os.path.expanduser("~")
+    if agent == "opencode":
+        found = opencode_lookup(labeled_id, title, term_cwd)
+    elif agent == "claude":
+        found = scan_jsonl_sessions(f"{home}/.claude/projects/*/*.jsonl", parse_claude_file, labeled_id, title, term_cwd)
+    elif agent == "pi":
+        found = scan_jsonl_sessions(f"{home}/.pi/agent/sessions/*/*.jsonl", parse_pi_file, labeled_id, title, term_cwd)
+    else:
+        found = None
+
+    if not found or not found.get("session_id"):
+        return {
+            "ok": False,
+            "terminal": addr,
+            "agent": agent,
+            "title": title,
+            "error": f"Could not find {agent} session ID for this terminal.",
+        }
+
+    return {
+        "ok": True,
+        "terminal": addr,
+        "agent": agent,
+        "session_id": found["session_id"],
+        "session_source": found.get("session_source") or "unknown",
+        "title": found.get("title") or title or found["session_id"],
+        "cwd": found.get("cwd") or term_cwd or home,
+        "terminal_cwd": term_cwd or home,
+        "status": status_state,
+        "session_agent": found.get("session_agent"),
+        "session_model": found.get("session_model"),
+    }
+
+
+def read_skill_body(skill_path: str | None) -> str:
+    paths = [skill_path] if skill_path else list(DEFAULT_SKILL_PATHS)
+    for raw in paths:
+        if not raw:
+            continue
+        p = Path(os.path.expanduser(raw))
+        if p.is_file():
+            text = p.read_text(encoding="utf-8")
+            if text.startswith("---\n"):
+                end = text.find("\n---\n", 4)
+                if end != -1:
+                    text = text[end + 5:]
+            return text.strip()
+    return (
+        "Write a handoff document summarising the current conversation so a fresh agent "
+        "can continue the work. Include a suggested skills section, reference existing "
+        "artifacts by path or URL instead of duplicating them, and redact sensitive info."
+    )
+
+
+def slugify(text: str) -> str:
+    s = re.sub(r"[^a-zA-Z0-9]+", "-", (text or "").lower()).strip("-")
+    return (s[:40].strip("-")) or "session"
+
+
+def default_output_path(title: str) -> str:
+    tmp = os.environ.get("TMPDIR") or tempfile.gettempdir() or "/tmp"
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    return os.path.join(tmp.rstrip("/"), f"handoff-{slugify(title)}-{ts}.md")
+
+
+def build_handoff_prompt(skill_body: str, out_path: str, focus: str | None) -> str:
+    parts = ["Follow these handoff instructions:", "", skill_body]
+    if focus and focus.strip():
+        parts.extend(["", "User arguments (focus for the next session):", focus.strip()])
+    parts.extend([
+        "",
+        "Important override for automation: Do NOT call any tools and do NOT write any files yourself. "
+        f"Output ONLY the raw markdown handoff document directly in your response; the caller will save it to {out_path}.",
+    ])
+    return "\n".join(parts)
+
+
+def build_fork_argv(
+    source_agent: str,
+    session_id: str,
+    prompt: str,
+    model: str | None,
+    session_agent: str | None,
+) -> list[str]:
+    if source_agent == "opencode":
+        cmd = ["opencode", "run", "--session", session_id, "--fork", "--archived", "--auto"]
+        if session_agent:
+            cmd.extend(["--agent", session_agent])
+        if model:
+            cmd.extend(["--model", model])
+        cmd.append(prompt)
+        return cmd
+    if source_agent == "claude":
+        cmd = ["claude", "-p", "--resume", session_id, "--fork-session", "--no-session-persistence"]
+        if model:
+            cmd.extend(["--model", model])
+        cmd.append(prompt)
+        return cmd
+    if source_agent == "pi":
+        cmd = ["pi", "-p", "--fork", session_id, "--no-session"]
+        if model:
+            cmd.extend(["--model", model])
+        cmd.extend(["--", prompt])
+        return cmd
+    raise ValueError(f"Unsupported source agent: {source_agent}")
+
+
+def build_target_argv(
+    target_agent: str,
+    target_cmd: list[str] | None,
+    out_path: str,
+) -> list[str]:
+    prompt = f"Read the handoff document at {out_path} and continue from there."
+
+    base = list(target_cmd) if target_cmd else [target_agent]
+    kind = APP_ALIASES.get(target_agent.lower(), target_agent.lower())
+    bin_name = Path(base[0]).name.lower() if base else kind
+    if kind == "opencode" or bin_name == "opencode":
+        return [*base, "--prompt", prompt]
+    if kind == "pi" or bin_name == "pi":
+        return [*base, "--", prompt]
+    return [*base, prompt]
+
+
+def replace_old_tab(old_tab: str, old_index: int | None) -> None:
+    my_tab = None
+    my_term = os.environ.get("HC_TERMINAL_ID")
+    if my_term:
+        try:
+            r = subprocess.run(["hc", "get", my_term, "--json"], capture_output=True, text=True, timeout=5)
+            if r.returncode == 0:
+                my_tab = (json.loads(r.stdout).get("labels") or {}).get("herdr.tab")
+        except Exception:
+            pass
+
+    if my_tab and my_tab == old_tab:
+        return
+
+    try:
+        subprocess.run(
+            ["herdr-app", "do", "tab.close", json.dumps({"id": old_tab, "confirmed": True})],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except Exception:
+        pass
+
+    if my_tab and old_index is not None and old_index > 0:
+        try:
+            subprocess.run(
+                ["herdr-app", "do", "tab.move", json.dumps({"id": my_tab, "index": old_index})],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+        except Exception:
+            pass
+
+
+def cmd_resolve(args: argparse.Namespace) -> int:
+    if args.terminal_json:
+        term = json.loads(args.terminal_json)
+    else:
+        r = subprocess.run(["hc", "get", args.terminal, "--json"], capture_output=True, text=True, timeout=5)
+        if r.returncode != 0:
+            json.dump({"ok": False, "terminal": args.terminal, "error": r.stderr.strip() or "hc get failed"}, sys.stdout)
+            return 0
+        term = json.loads(r.stdout)
+    json.dump(resolve_terminal(term), sys.stdout)
+    return 0
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    source_agent = APP_ALIASES.get(args.source_agent.lower(), args.source_agent.lower())
+    target_agent = args.target_agent or source_agent
+    target_cmd = json.loads(args.target_cmd) if args.target_cmd else None
+    cwd = os.path.expanduser(args.cwd) if args.cwd else os.getcwd()
+    if not os.path.isdir(cwd):
+        cwd = os.path.expanduser("~")
+
+    title = args.title or args.session_id
+    out_path = args.out or default_output_path(title)
+    model = args.model or os.environ.get("HERDR_HANDOFF_MODEL") or args.session_model or None
+    skill_body = read_skill_body(args.skill_path)
+    prompt = build_handoff_prompt(skill_body, out_path, args.focus)
+    fork_argv = build_fork_argv(source_agent, args.session_id, prompt, model, args.session_agent)
+
+    dim = "\033[2m" if sys.stderr.isatty() else ""
+    bold = "\033[1m" if sys.stderr.isatty() else ""
+    cyan = "\033[36m" if sys.stderr.isatty() else ""
+    red = "\033[31m" if sys.stderr.isatty() else ""
+    green = "\033[32m" if sys.stderr.isatty() else ""
+    reset = "\033[0m" if sys.stderr.isatty() else ""
+
+    mode_label = "replace tab" if args.replace_tab else "new tab"
+    sys.stderr.write(f"\n{bold}handoff{reset}  {cyan}{source_agent}{reset} · {title}\n")
+    if model:
+        sys.stderr.write(f"{dim}model   {reset} {model}\n")
+    sys.stderr.write(f"{dim}target  {reset} {target_agent} ({mode_label})\n")
+    sys.stderr.write(f"{dim}folder  {reset} {cwd}\n")
+    if args.focus:
+        sys.stderr.write(f"{dim}focus   {reset} {args.focus}\n")
+    sys.stderr.write(f"{dim}file    {reset} {out_path}\n\n")
+    sys.stderr.flush()
+
+    stop_timer = threading.Event()
+    started = time.monotonic()
+
+    def tick() -> None:
+        if not sys.stderr.isatty():
+            return
+        frames = "|/-\\"
+        i = 0
+        while not stop_timer.wait(0.2):
+            elapsed = int(time.monotonic() - started)
+            sys.stderr.write(f"\r{dim}{frames[i % 4]} Forking session and writing handoff... {elapsed}s{reset}")
+            sys.stderr.flush()
+            i += 1
+
+    timer_thread = threading.Thread(target=tick, daemon=True)
+    timer_thread.start()
+    try:
+        proc = subprocess.run(
+            fork_argv,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        stop_timer.set()
+        timer_thread.join(timeout=1)
+        sys.stderr.write(f"\r\033[K{red}Failed to start {fork_argv[0]}: {exc}{reset}\n")
+        return 1
+    finally:
+        stop_timer.set()
+        timer_thread.join(timeout=1)
+
+    elapsed = int(time.monotonic() - started)
+    if sys.stderr.isatty():
+        sys.stderr.write("\r\033[K")
+
+    content = (proc.stdout or "").strip()
+    if proc.returncode != 0 or len(content) < 20:
+        sys.stderr.write(f"{red}Handoff failed (exit {proc.returncode}) after {elapsed}s.{reset}\n")
+        if args.replace_tab:
+            sys.stderr.write(f"{dim}Original tab was left open.{reset}\n")
+        if proc.stderr and proc.stderr.strip():
+            sys.stderr.write(f"\n{proc.stderr.strip()}\n")
+        if content:
+            sys.stderr.write(f"\n{content}\n")
+        return proc.returncode or 1
+
+    Path(out_path).parent.mkdir(parents=True, exist_ok=True)
+    tmp_out = f"{out_path}.{os.getpid()}.tmp"
+    Path(tmp_out).write_text(content + "\n", encoding="utf-8")
+    os.replace(tmp_out, out_path)
+
+    sys.stderr.write(f"{green}✓ Handoff written ({len(content)} bytes, {elapsed}s){reset}\n")
+    sys.stderr.flush()
+
+    if args.replace_tab:
+        replace_old_tab(args.replace_tab, args.replace_index)
+
+    target_argv = build_target_argv(target_agent, target_cmd, out_path)
+    if args.no_exec:
+        json.dump({"ok": True, "out": out_path, "target_argv": target_argv, "elapsed": elapsed}, sys.stdout)
+        return 0
+
+    sys.stderr.write(f"{dim}Starting {target_agent}...{reset}\n\n")
+    sys.stderr.flush()
+    os.chdir(cwd)
+    os.execvp(target_argv[0], target_argv)
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="herdr-handoff")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_res = sub.add_parser("resolve")
+    p_res.add_argument("--terminal", default="")
+    p_res.add_argument("--terminal-json", default="")
+
+    p_run = sub.add_parser("run")
+    p_run.add_argument("--source-agent", required=True)
+    p_run.add_argument("--session-id", required=True)
+    p_run.add_argument("--title", default="")
+    p_run.add_argument("--cwd", default="")
+    p_run.add_argument("--session-agent", default="")
+    p_run.add_argument("--session-model", default="")
+    p_run.add_argument("--model", default="")
+    p_run.add_argument("--target-agent", default="")
+    p_run.add_argument("--target-cmd", default="")
+    p_run.add_argument("--focus", default="")
+    p_run.add_argument("--replace-tab", default="")
+    p_run.add_argument("--replace-index", type=int, default=None)
+    p_run.add_argument("--skill-path", default="")
+    p_run.add_argument("--out", default="")
+    p_run.add_argument("--no-exec", action="store_true")
+
+    args = parser.parse_args()
+    if args.cmd == "resolve":
+        return cmd_resolve(args)
+    return cmd_run(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

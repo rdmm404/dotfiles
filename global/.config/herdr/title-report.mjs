@@ -4,7 +4,7 @@
 import net from "node:net"
 import { execFile } from "node:child_process"
 
-// Labels don't expire, so a terminal is only labelled again when its title changes.
+// Labels don't expire, so a terminal is only labelled again when a value changes.
 const labelled = new Map()
 
 export function inHerdr() {
@@ -13,18 +13,26 @@ export function inHerdr() {
 
 export async function reportTitle(agent, title, isCurrent = () => true) {
   const text = String(title ?? "").replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 200)
-  const results = await Promise.all([reportMetadata(agent, text, isCurrent), labelTerminal(agent, text, isCurrent)])
+  const results = await Promise.all([
+    reportMetadata(agent, text, isCurrent),
+    setTerminalLabel(`session_title.${agent}`, text, isCurrent),
+  ])
   return results.every(Boolean)
 }
 
-function labelTerminal(agent, text, isCurrent) {
+export async function reportSessionId(agent, sessionId, isCurrent = () => true) {
+  const text = String(sessionId ?? "").replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 200)
+  return setTerminalLabel(`session_id.${agent}`, text, isCurrent)
+}
+
+function setTerminalLabel(labelName, text, isCurrent) {
   const terminal = process.env.HC_TERMINAL_ID
   if (!terminal) return Promise.resolve(true)
-  const key = `${terminal}\u0000${agent}`
+  const key = `${terminal}\u0000${labelName}`
   if (labelled.get(key) === text) return Promise.resolve(true)
   if (!isCurrent()) return Promise.resolve(false)
   return new Promise((resolve) => {
-    execFile("hc", ["label", terminal, `session_title.${agent}=${text}`], { timeout: 2000 }, (error) => {
+    execFile("hc", ["label", terminal, `${labelName}=${text}`], { timeout: 2000 }, (error) => {
       if (!error) labelled.set(key, text)
       resolve(!error)
     })

@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import net from "node:net"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
-import { reportTitle } from "../global/.config/herdr/title-report.mjs"
+import { reportTitle, reportSessionId } from "../global/.config/herdr/title-report.mjs"
 import opencodePlugin from "../global/.config/opencode/plugins/herdr-title/tui.js"
 
 test("metadata reports presentation without overwriting lifecycle", async () => {
@@ -52,6 +52,11 @@ test("in the Herdr app, the title becomes a label on the core terminal, sent onl
     assert.equal(await reportTitle("opencode", "stale", () => false), false)
     assert.equal(await reportTitle("opencode", ""), true)
     assert.deepEqual((await calls()).at(-1), "label t9 session_title.opencode=")
+    assert.equal(await reportSessionId("opencode", "ses_abc123"), true)
+    assert.equal(await reportSessionId("opencode", "ses_abc123"), true)
+    assert.deepEqual((await calls()).at(-1), "label t9 session_id.opencode=ses_abc123")
+    assert.equal((await calls()).filter((c) => c.includes("session_id.opencode=ses_abc123")).length, 1)
+    assert.equal(await reportSessionId("opencode", "ses_stale", () => false), false)
   } finally {
     process.env = saved
     await rm(dir, { recursive: true })
