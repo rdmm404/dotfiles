@@ -77,16 +77,25 @@ o.bind("SUPER + Page_Down", "Focus next monitor", hl.dsp.focus({ monitor = "+1" 
 o.bind("SUPER + SHIFT + Page_Up", "Move window to previous monitor", hl.dsp.window.move({ monitor = "-1" }))
 o.bind("SUPER + SHIFT + Page_Down", "Move window to next monitor", hl.dsp.window.move({ monitor = "+1" }))
 
--- Super+F<N> focuses monitor N, numbered in the order Omarchy gives monitors
--- their workspaces (monitor 1 owns 1-10, monitor 2 owns 11-20).
--- Super+Shift+F<N> moves the focused window there.
+-- Super+F<N> focuses the Nth monitor from the left, so the keys match the desk.
+-- Stacked monitors count top to bottom. This is separate from the workspace
+-- blocks Omarchy gives monitors. Super+Shift+F<N> moves the focused window there.
 local function monitor_number(number)
+  local monitors = {}
   for _, monitor in ipairs(hl.get_monitors()) do
-    local block = (o.workspaces.workspace_id(monitor, 1) - 1) // o.workspaces.slots
-    if block == number - 1 then
-      return monitor
+    if not monitor.is_mirror then
+      monitors[#monitors + 1] = monitor
     end
   end
+
+  table.sort(monitors, function(left, right)
+    if left.x ~= right.x then
+      return left.x < right.x
+    end
+    return left.y < right.y
+  end)
+
+  return monitors[number]
 end
 
 local function focus_monitor(number)
@@ -108,6 +117,6 @@ local function move_window_to_monitor(number)
 end
 
 for number = 1, 4 do
-  o.bind("SUPER + F" .. number, "Focus monitor " .. number, focus_monitor(number))
-  o.bind("SUPER + SHIFT + F" .. number, "Move window to monitor " .. number, move_window_to_monitor(number))
+  o.bind("SUPER + F" .. number, "Focus monitor " .. number .. " from the left", focus_monitor(number))
+  o.bind("SUPER + SHIFT + F" .. number, "Move window to monitor " .. number .. " from the left", move_window_to_monitor(number))
 end
