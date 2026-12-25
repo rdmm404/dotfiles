@@ -32,6 +32,12 @@ const KEYS = [
   ["tab", "tab"],
   ["shift-tab", "backtab"],
   ["ctrl-r", "toggle_mode"],
+  // keys.json binds paste for terminals only, so the input needs its own.
+  // Omarchy's Super+V arrives as Ctrl+Shift+V or Ctrl+V.
+  ["ctrl-v", "paste"],
+  ["ctrl-shift-v", "paste"],
+  ["shift-insert", "paste"],
+  ["cmd-v", "paste"],
 ];
 
 const tilde = (p) => (p === HOME ? "~" : p?.startsWith(HOME + "/") ? "~" + p.slice(HOME.length) : p ?? "");
@@ -190,6 +196,16 @@ export default class FlatHandoff extends View {
     this.mode = this.mode === "new" ? "replace" : "new";
   }
 
+  // The input is one line: line breaks in the clipboard become spaces.
+  paste(cx) {
+    const text = cx.read_from_clipboard()?.trim().replace(/\s*[\r\n]+\s*/g, " ");
+    this.input.focus();
+    if (!text) return;
+    this.input.replace(text);
+    this.focusText = this.input.value();
+    cx.notify();
+  }
+
   close() {
     closeOverlay(props().overlay);
   }
@@ -266,6 +282,7 @@ export default class FlatHandoff extends View {
       .on_action("flat_handoff_tab", (_e, cx) => { this.cycleTarget(1); this.input.focus(); cx.notify(); })
       .on_action("flat_handoff_backtab", (_e, cx) => { this.cycleTarget(-1); this.input.focus(); cx.notify(); })
       .on_action("flat_handoff_toggle_mode", (_e, cx) => { this.toggleMode(); this.input.focus(); cx.notify(); })
+      .on_action("flat_handoff_paste", (_e, cx) => this.paste(cx))
       .on_key_down((e, cx) => {
         if (e.key === "escape") { this.close(); cx.stop_propagation(); }
       })
