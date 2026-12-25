@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Voxtype History
+GenericName=Dictation History
+Comment=Search, copy and paste past dictations
+Exec=voxtype history view
+Icon=audio-input-microphone
+Categories=Utility;
+Keywords=voxtype;voice;dictation;transcription;history;
+Terminal=false

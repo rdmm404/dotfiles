@@ -53,6 +53,9 @@ o.window({ class = "^org\\.quickshell$", title = "^Omarchy Spotify$" }, { tag = 
 o.window({ class = "^org\\.quickshell$", title = "^Omarchy Spotify$" }, { tag = "+spotify-window" })
 o.window({ tag = "spotify-window" }, { size = { 1200, 823 } })
 
+-- Float the Voxtype dictation history window, matched by title as above.
+o.window({ class = "^org\\.quickshell$", title = "^Voxtype History$" }, { tag = "+floating-window" })
+
 -- Open the WhatsApp web app on the secondary monitor's first workspace. From
 -- Omarchy 4.5 each monitor owns a block of ten (DP-1 1-10, DP-2 11-20).
 o.window("^.+-web\\.whatsapp\\.com__.*$", { workspace = "11" })
