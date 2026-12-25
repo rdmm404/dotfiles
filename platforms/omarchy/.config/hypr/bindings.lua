@@ -64,6 +64,7 @@ o.bind("SUPER + SHIFT + C", "Screenshot", "omarchy-menu toggle capture")
 -- Remove these lines to give the keys back to applications.
 if o.dictation_installed and o.dictation_installed() then
   o.bind_hold("F9", "Start dictation (push-to-talk)", "omarchy-dictation start", "Stop dictation (push-to-talk)", "omarchy-dictation stop")
+  o.bind("ALT + ESCAPE", "Cancel dictation", "voxtype record cancel")
 end
 
 -- Switch layouts between tiling and scrolling only; Omarchy's cycle also
